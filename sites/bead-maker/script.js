@@ -16,6 +16,8 @@ const pixelGridCanvas = document.getElementById('pixelGridCanvas');
 const beadGridCanvas = document.getElementById('beadGridCanvas');
 const exportPixelBtn = document.getElementById('exportPixelBtn');
 const exportBeadBtn = document.getElementById('exportBeadBtn');
+const lightbox = document.getElementById('lightbox');
+const lightboxImg = document.getElementById('lightboxImg');
 const pixelSizeInfo = document.getElementById('pixelSizeInfo');
 const beadSizeInfo = document.getElementById('beadSizeInfo');
 const colorCount = document.getElementById('colorCount');
@@ -243,9 +245,9 @@ function redrawBeadImage() {
 function redrawBeadView(imgData) {
     const cell = currentBeadViewCell;
     const ctx = beadViewCtx;
-    const inset = Math.max(0.5, Math.round(cell * 0.06));
+    const inset = Math.max(1, Math.round(cell * 0.08));
     const beadSize = cell - inset * 2;
-    const radius = beadSize * 0.3;
+    const radius = beadSize * 0.35;
 
     ctx.clearRect(0, 0, beadViewCanvas.width, beadViewCanvas.height);
 
@@ -286,8 +288,11 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
 
 function redrawGridOverlays() {
     if (showGridCheckbox.checked) {
-        drawGrid(pixelGridCtx, currentCellSize);
-        drawGrid(beadGridCtx, currentCellSize);
+        // drawGrid 不自行清屏（导出时要在已有图像上叠加），这里先清叠加层
+        pixelGridCtx.clearRect(0, 0, pixelGridCanvas.width, pixelGridCanvas.height);
+        beadGridCtx.clearRect(0, 0, beadGridCanvas.width, beadGridCanvas.height);
+        drawGrid(pixelGridCtx, currentCellSize, 'pixel', true);
+        drawGrid(beadGridCtx, currentCellSize, 'bead', true);
         pixelGridCanvas.style.display = 'block';
         beadGridCanvas.style.display = 'block';
     } else {
@@ -334,47 +339,53 @@ function generateBeadImage(pixelatedData, targetWidth, targetHeight) {
     displayBeadColorTable(colorArray);
 }
 
-function drawGrid(ctx, cellSize) {
-    const gridStep = 5;
+function drawGrid(ctx, cellSize, mode, withLabels) {
+    const boldStep = 5; // 每 5 格一条粗线
+    const isBead = mode === 'bead';
     const canvasWidth = ctx.canvas.width;
     const canvasHeight = ctx.canvas.height;
 
-    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
-    ctx.lineWidth = 1;
+    // 注意：这里不清屏，网格直接叠加在已有内容上（叠加层的清屏在 redrawGridOverlays 里做）
     ctx.font = '10px Arial';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    // 1px 线条画在整数坐标上会覆盖两个物理像素导致发虚，偏移 0.5 对齐像素边界
-    for (let x = 0; x <= currentTargetWidth; x += gridStep) {
+    for (let x = 0; x <= currentTargetWidth; x++) {
+        const bold = x % boldStep === 0;
+        if (!isBead && !bold) continue; // 像素图只画每 5 格的线
+        ctx.strokeStyle = bold ? 'rgba(0, 0, 0, 0.6)' : 'rgba(0, 0, 0, 0.3)';
+        ctx.lineWidth = bold ? 2 : 1;
         const posX = Math.round(x * cellSize) + 0.5;
         ctx.beginPath();
         ctx.moveTo(posX, 0);
         ctx.lineTo(posX, canvasHeight);
         ctx.stroke();
 
-        if (x < currentTargetWidth) {
-            ctx.fillText(x.toString(), posX + (gridStep * cellSize) / 2, 8);
+        if (withLabels && x < currentTargetWidth && x % boldStep === 0) {
+            ctx.fillText(x.toString(), posX + (boldStep * cellSize) / 2, 8);
         }
     }
 
     ctx.textAlign = 'left';
-    for (let y = 0; y <= currentTargetHeight; y += gridStep) {
+    for (let y = 0; y <= currentTargetHeight; y++) {
+        const bold = y % boldStep === 0;
+        if (!isBead && !bold) continue;
+        ctx.strokeStyle = bold ? 'rgba(0, 0, 0, 0.6)' : 'rgba(0, 0, 0, 0.3)';
+        ctx.lineWidth = bold ? 2 : 1;
         const posY = Math.round(y * cellSize) + 0.5;
         ctx.beginPath();
         ctx.moveTo(0, posY);
         ctx.lineTo(canvasWidth, posY);
         ctx.stroke();
 
-        if (y < currentTargetHeight) {
-            ctx.fillText(y.toString(), 2, posY + (gridStep * cellSize) / 2);
+        if (withLabels && y < currentTargetHeight && y % boldStep === 0) {
+            ctx.fillText(y.toString(), 2, posY + (boldStep * cellSize) / 2);
         }
     }
 }
 
-function exportCanvasImage(canvas, baseName) {
+function exportCanvasImage(canvas, baseName, mode, gridCellSize) {
     if (!currentPixelData) return;
 
     // 整数倍最近邻放大导出，保证导出图同样是完美像素
@@ -387,14 +398,42 @@ function exportCanvasImage(canvas, baseName) {
     outCtx.imageSmoothingEnabled = false;
     outCtx.drawImage(canvas, 0, 0, outCanvas.width, outCanvas.height);
 
+    // 按页面「显示网格」勾选状态决定导出图是否带网格（导出图不带数字标号）
+    if (showGridCheckbox.checked) {
+        drawGrid(outCtx, gridCellSize || scale, mode, false);
+    }
+
     const link = document.createElement('a');
     link.href = outCanvas.toDataURL('image/png');
     link.download = `${baseName}_${canvas.width}x${canvas.height}.png`;
     link.click();
 }
 
-exportPixelBtn.addEventListener('click', () => exportCanvasImage(pixelatedCanvas, 'pixelated'));
-exportBeadBtn.addEventListener('click', () => exportCanvasImage(beadCanvas, 'bead'));
+exportPixelBtn.addEventListener('click', () => exportCanvasImage(pixelatedCanvas, 'pixelated', 'pixel'));
+// 拼豆图导出圆角豆子渲染层（和预览一致），网格按每豆实际像素数绘制
+exportBeadBtn.addEventListener('click', () => exportCanvasImage(beadViewCanvas, 'bead', 'bead', currentBeadViewCell));
+
+// 点击像素图 / 拼豆预览图放大查看，点击暗处或按 Esc 关闭
+function openLightbox(canvas) {
+    if (!currentPixelData) return;
+    lightboxImg.src = canvas.toDataURL('image/png');
+    // 像素图放大保持锐利方块，圆角豆图用平滑缩放
+    lightboxImg.style.imageRendering = canvas === pixelatedCanvas ? 'pixelated' : 'auto';
+    lightbox.style.display = 'flex';
+}
+
+pixelatedCanvas.addEventListener('click', () => openLightbox(pixelatedCanvas));
+beadViewCanvas.addEventListener('click', () => openLightbox(beadViewCanvas));
+lightbox.addEventListener('click', () => {
+    lightbox.style.display = 'none';
+    lightboxImg.src = '';
+});
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && lightbox.style.display === 'flex') {
+        lightbox.style.display = 'none';
+        lightboxImg.src = '';
+    }
+});
 
 function calculateColorStats(pixelData, width, height) {
     const colorMap = new Map();
