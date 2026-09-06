@@ -246,6 +246,8 @@ h1 {
     top: 0;
     left: 0;
     pointer-events: none;
+    /* 全局 canvas 规则给了 #fafafa 底色，会把下面的图像盖住，必须显式透明 */
+    background: transparent;
 }
 
 .export-btn {
