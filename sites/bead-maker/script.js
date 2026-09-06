@@ -28,6 +28,7 @@ let originalImage = null;
 let currentPixelData = null;
 let currentTargetWidth = 0;
 let currentTargetHeight = 0;
+let currentCellSize = 0; // 每个格子占用的整数像素数，保证完美像素对齐
 let beadColors = [];
 
 async function loadBeadColors() {
@@ -119,16 +120,12 @@ function handleFile(file) {
             
             const maxWidth = 400;
             const ratio = Math.min(maxWidth / img.width, 1);
-            const displayWidth = img.width * ratio;
-            const displayHeight = img.height * ratio;
-            
+            const displayWidth = Math.max(1, Math.round(img.width * ratio));
+            const displayHeight = Math.max(1, Math.round(img.height * ratio));
+
             originalCanvas.width = displayWidth;
             originalCanvas.height = displayHeight;
-            pixelatedCanvas.width = displayWidth;
-            pixelatedCanvas.height = displayHeight;
-            beadCanvas.width = displayWidth;
-            beadCanvas.height = displayHeight;
-            
+
             originalCtx.drawImage(img, 0, 0, displayWidth, displayHeight);
         };
         img.src = e.target.result;
@@ -158,10 +155,18 @@ startBtn.addEventListener('click', () => {
 function pixelateImage(targetWidth) {
     const ratio = originalImage.height / originalImage.width;
     const targetHeight = Math.round(targetWidth * ratio);
-    
+
     currentTargetWidth = targetWidth;
     currentTargetHeight = targetHeight;
-    
+
+    // 画布尺寸 = 整数格宽 × 格数，每个格子都是完整的整数像素，不产生 sub-pixel 缝隙
+    currentCellSize = Math.max(1, Math.floor(originalCanvas.width / targetWidth));
+
+    pixelatedCanvas.width = currentCellSize * targetWidth;
+    pixelatedCanvas.height = currentCellSize * targetHeight;
+    beadCanvas.width = currentCellSize * targetWidth;
+    beadCanvas.height = currentCellSize * targetHeight;
+
     pixelSizeInfo.textContent = `${targetWidth} × ${targetHeight}`;
     beadSizeInfo.textContent = `${targetWidth} × ${targetHeight}`;
     
@@ -187,15 +192,10 @@ function pixelateImage(targetWidth) {
 }
 
 function redrawPixelatedImage() {
-    const outputCanvas = document.createElement('canvas');
-    const outputCtx = outputCanvas.getContext('2d');
-    
-    outputCanvas.width = originalCanvas.width;
-    outputCanvas.height = originalCanvas.height;
-    
-    const pixelSizeX = originalCanvas.width / currentTargetWidth;
-    const pixelSizeY = originalCanvas.height / currentTargetHeight;
-    
+    const cellSize = currentCellSize;
+
+    pixelatedCtx.clearRect(0, 0, pixelatedCanvas.width, pixelatedCanvas.height);
+
     for (let y = 0; y < currentTargetHeight; y++) {
         for (let x = 0; x < currentTargetWidth; x++) {
             const index = (y * currentTargetWidth + x) * 4;
@@ -203,57 +203,40 @@ function redrawPixelatedImage() {
             const g = currentPixelData.data[index + 1];
             const b = currentPixelData.data[index + 2];
             const a = currentPixelData.data[index + 3];
-            
-            outputCtx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
-            outputCtx.fillRect(
-                x * pixelSizeX,
-                y * pixelSizeY,
-                pixelSizeX,
-                pixelSizeY
-            );
+
+            pixelatedCtx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
+            // 整数坐标 + 整数尺寸，格子之间严丝合缝
+            pixelatedCtx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
         }
     }
-    
-    pixelatedCtx.drawImage(outputCanvas, 0, 0);
-    
+
     if (showGridCheckbox.checked) {
-        drawGrid(pixelatedCtx, pixelSizeX, pixelSizeY);
+        drawGrid(pixelatedCtx, cellSize, cellSize);
     }
 }
 
 function redrawBeadImage() {
-    const outputCanvas = document.createElement('canvas');
-    const outputCtx = outputCanvas.getContext('2d');
-    
-    outputCanvas.width = beadCanvas.width;
-    outputCanvas.height = beadCanvas.height;
-    
-    const pixelSizeX = beadCanvas.width / currentTargetWidth;
-    const pixelSizeY = beadCanvas.height / currentTargetHeight;
-    
+    const cellSize = currentCellSize;
+
+    beadCtx.clearRect(0, 0, beadCanvas.width, beadCanvas.height);
+
     for (let y = 0; y < currentTargetHeight; y++) {
         for (let x = 0; x < currentTargetWidth; x++) {
             const index = (y * currentTargetWidth + x) * 4;
             const r = currentPixelData.data[index];
             const g = currentPixelData.data[index + 1];
             const b = currentPixelData.data[index + 2];
-            
+
             const closestColor = findClosestBeadColor(r, g, b);
-            
-            outputCtx.fillStyle = closestColor.hex;
-            outputCtx.fillRect(
-                x * pixelSizeX,
-                y * pixelSizeY,
-                pixelSizeX,
-                pixelSizeY
-            );
+
+            beadCtx.fillStyle = closestColor.hex;
+            // 整数坐标 + 整数尺寸，格子之间严丝合缝
+            beadCtx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
         }
     }
-    
-    beadCtx.drawImage(outputCanvas, 0, 0);
-    
+
     if (showGridCheckbox.checked) {
-        drawGrid(beadCtx, pixelSizeX, pixelSizeY);
+        drawGrid(beadCtx, cellSize, cellSize);
     }
 }
 
@@ -299,34 +282,35 @@ function drawGrid(ctx, pixelSizeX, pixelSizeY) {
     const gridStep = 5;
     const canvasWidth = ctx.canvas.width;
     const canvasHeight = ctx.canvas.height;
-    
+
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.lineWidth = 1;
     ctx.font = '10px Arial';
     ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    
+
+    // 1px 线条画在整数坐标上会覆盖两个物理像素导致发虚，偏移 0.5 对齐像素边界
     for (let x = 0; x <= currentTargetWidth; x += gridStep) {
-        const posX = x * pixelSizeX;
+        const posX = Math.round(x * pixelSizeX) + 0.5;
         ctx.beginPath();
         ctx.moveTo(posX, 0);
         ctx.lineTo(posX, canvasHeight);
         ctx.stroke();
-        
+
         if (x < currentTargetWidth) {
             ctx.fillText(x.toString(), posX + (gridStep * pixelSizeX) / 2, 8);
         }
     }
-    
+
     ctx.textAlign = 'left';
     for (let y = 0; y <= currentTargetHeight; y += gridStep) {
-        const posY = y * pixelSizeY;
+        const posY = Math.round(y * pixelSizeY) + 0.5;
         ctx.beginPath();
         ctx.moveTo(0, posY);
         ctx.lineTo(canvasWidth, posY);
         ctx.stroke();
-        
+
         if (y < currentTargetHeight) {
             ctx.fillText(y.toString(), 2, posY + (gridStep * pixelSizeY) / 2);
         }
