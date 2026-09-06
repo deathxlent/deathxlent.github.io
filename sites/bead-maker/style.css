@@ -220,10 +220,49 @@ h1 {
 }
 
 .preview-box canvas {
-    position: relative;
     width: 100%;
     height: auto;
-    object-fit: contain;
+    display: block;
+}
+
+.canvas-wrap {
+    position: relative;
+    width: 100%;
+}
+
+/* 导出源画布（1px/豆 完美像素）隐藏不显示 */
+#beadCanvas {
+    display: none;
+}
+
+/* 拼豆预览显示层：圆角豆子，平滑渲染（豆子内部仍是纯色） */
+#beadViewCanvas {
+    image-rendering: auto;
+}
+
+/* 网格叠加层：浮在图像画布上方，不参与导出 */
+.grid-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+}
+
+.export-btn {
+    margin-top: 10px;
+    padding: 8px 20px;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    border: none;
+    border-radius: 20px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: bold;
+    transition: transform 0.2s;
+}
+
+.export-btn:hover {
+    transform: scale(1.05);
 }
 
 canvas {
@@ -231,8 +270,8 @@ canvas {
     border: 2px solid #ddd;
     border-radius: 10px;
     background: #fafafa;
+    /* 最近邻缩放：每颗豆子在屏幕上永远是一整块纯色，不混色 */
     image-rendering: pixelated;
-    image-rendering: crisp-edges;
 }
 
 .color-stats-section {

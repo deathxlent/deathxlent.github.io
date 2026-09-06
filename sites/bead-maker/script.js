@@ -11,6 +11,11 @@ const startBtn = document.getElementById('startBtn');
 const originalCanvas = document.getElementById('originalCanvas');
 const pixelatedCanvas = document.getElementById('pixelatedCanvas');
 const beadCanvas = document.getElementById('beadCanvas');
+const beadViewCanvas = document.getElementById('beadViewCanvas');
+const pixelGridCanvas = document.getElementById('pixelGridCanvas');
+const beadGridCanvas = document.getElementById('beadGridCanvas');
+const exportPixelBtn = document.getElementById('exportPixelBtn');
+const exportBeadBtn = document.getElementById('exportBeadBtn');
 const pixelSizeInfo = document.getElementById('pixelSizeInfo');
 const beadSizeInfo = document.getElementById('beadSizeInfo');
 const colorCount = document.getElementById('colorCount');
@@ -23,12 +28,16 @@ const beadColorTableBody = document.getElementById('beadColorTableBody');
 const originalCtx = originalCanvas.getContext('2d');
 const pixelatedCtx = pixelatedCanvas.getContext('2d');
 const beadCtx = beadCanvas.getContext('2d');
+const beadViewCtx = beadViewCanvas.getContext('2d');
+const pixelGridCtx = pixelGridCanvas.getContext('2d');
+const beadGridCtx = beadGridCanvas.getContext('2d');
 
 let originalImage = null;
 let currentPixelData = null;
 let currentTargetWidth = 0;
 let currentTargetHeight = 0;
 let currentCellSize = 0; // 每个格子占用的整数像素数，保证完美像素对齐
+let currentBeadViewCell = 0; // 圆角预览层每个豆子的像素数
 let beadColors = [];
 
 async function loadBeadColors() {
@@ -135,8 +144,7 @@ function handleFile(file) {
 
 showGridCheckbox.addEventListener('change', () => {
     if (currentPixelData) {
-        redrawPixelatedImage();
-        redrawBeadImage();
+        redrawGridOverlays();
     }
 });
 
@@ -159,13 +167,24 @@ function pixelateImage(targetWidth) {
     currentTargetWidth = targetWidth;
     currentTargetHeight = targetHeight;
 
-    // 画布尺寸 = 整数格宽 × 格数，每个格子都是完整的整数像素，不产生 sub-pixel 缝隙
+    // 图像画布底层 = 每颗豆子 1 个像素，物理上保证每个格子只有一种颜色；
+    // 网格画在独立叠加层上，分辨率 = 整数格宽 × 格数
     currentCellSize = Math.max(1, Math.floor(originalCanvas.width / targetWidth));
 
-    pixelatedCanvas.width = currentCellSize * targetWidth;
-    pixelatedCanvas.height = currentCellSize * targetHeight;
-    beadCanvas.width = currentCellSize * targetWidth;
-    beadCanvas.height = currentCellSize * targetHeight;
+    pixelatedCanvas.width = targetWidth;
+    pixelatedCanvas.height = targetHeight;
+    beadCanvas.width = targetWidth;
+    beadCanvas.height = targetHeight;
+
+    pixelGridCanvas.width = currentCellSize * targetWidth;
+    pixelGridCanvas.height = currentCellSize * targetHeight;
+    beadGridCanvas.width = currentCellSize * targetWidth;
+    beadGridCanvas.height = currentCellSize * targetHeight;
+
+    // 拼豆圆角预览层的每豆像素数（长边约 960px，保证圆角平滑）
+    currentBeadViewCell = Math.max(6, Math.floor(960 / targetWidth));
+    beadViewCanvas.width = currentBeadViewCell * targetWidth;
+    beadViewCanvas.height = currentBeadViewCell * targetHeight;
 
     pixelSizeInfo.textContent = `${targetWidth} × ${targetHeight}`;
     beadSizeInfo.textContent = `${targetWidth} × ${targetHeight}`;
@@ -192,51 +211,88 @@ function pixelateImage(targetWidth) {
 }
 
 function redrawPixelatedImage() {
-    const cellSize = currentCellSize;
-
-    pixelatedCtx.clearRect(0, 0, pixelatedCanvas.width, pixelatedCanvas.height);
-
-    for (let y = 0; y < currentTargetHeight; y++) {
-        for (let x = 0; x < currentTargetWidth; x++) {
-            const index = (y * currentTargetWidth + x) * 4;
-            const r = currentPixelData.data[index];
-            const g = currentPixelData.data[index + 1];
-            const b = currentPixelData.data[index + 2];
-            const a = currentPixelData.data[index + 3];
-
-            pixelatedCtx.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
-            // 整数坐标 + 整数尺寸，格子之间严丝合缝
-            pixelatedCtx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
-        }
-    }
-
-    if (showGridCheckbox.checked) {
-        drawGrid(pixelatedCtx, cellSize, cellSize);
-    }
+    // 底层每颗豆子 1 像素，直接整块写入，颜色天然纯净
+    pixelatedCtx.putImageData(currentPixelData, 0, 0);
+    redrawGridOverlays();
 }
 
 function redrawBeadImage() {
-    const cellSize = currentCellSize;
+    const imgData = beadCtx.createImageData(currentTargetWidth, currentTargetHeight);
+    const data = imgData.data;
 
-    beadCtx.clearRect(0, 0, beadCanvas.width, beadCanvas.height);
+    for (let i = 0; i < currentPixelData.data.length; i += 4) {
+        const r = currentPixelData.data[i];
+        const g = currentPixelData.data[i + 1];
+        const b = currentPixelData.data[i + 2];
+
+        const closestColor = findClosestBeadColor(r, g, b);
+
+        data[i] = closestColor.r;
+        data[i + 1] = closestColor.g;
+        data[i + 2] = closestColor.b;
+        data[i + 3] = 255;
+    }
+
+    // 导出源：1px/豆 完美像素画布（隐藏）
+    beadCtx.putImageData(imgData, 0, 0);
+    // 显示层：圆角豆子预览
+    redrawBeadView(imgData);
+    redrawGridOverlays();
+}
+
+function redrawBeadView(imgData) {
+    const cell = currentBeadViewCell;
+    const ctx = beadViewCtx;
+    const inset = Math.max(0.5, Math.round(cell * 0.06));
+    const beadSize = cell - inset * 2;
+    const radius = beadSize * 0.3;
+
+    ctx.clearRect(0, 0, beadViewCanvas.width, beadViewCanvas.height);
 
     for (let y = 0; y < currentTargetHeight; y++) {
         for (let x = 0; x < currentTargetWidth; x++) {
-            const index = (y * currentTargetWidth + x) * 4;
-            const r = currentPixelData.data[index];
-            const g = currentPixelData.data[index + 1];
-            const b = currentPixelData.data[index + 2];
+            const i = (y * currentTargetWidth + x) * 4;
+            const r = imgData.data[i];
+            const g = imgData.data[i + 1];
+            const b = imgData.data[i + 2];
 
-            const closestColor = findClosestBeadColor(r, g, b);
-
-            beadCtx.fillStyle = closestColor.hex;
-            // 整数坐标 + 整数尺寸，格子之间严丝合缝
-            beadCtx.fillRect(x * cellSize, y * cellSize, cellSize, cellSize);
+            ctx.fillStyle = `rgb(${r},${g},${b})`;
+            drawRoundedRect(
+                ctx,
+                x * cell + inset,
+                y * cell + inset,
+                beadSize,
+                beadSize,
+                radius
+            );
+            ctx.fill();
         }
     }
+}
 
+function drawRoundedRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    if (ctx.roundRect) {
+        ctx.roundRect(x, y, w, h, r);
+    } else {
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+    }
+}
+
+function redrawGridOverlays() {
     if (showGridCheckbox.checked) {
-        drawGrid(beadCtx, cellSize, cellSize);
+        drawGrid(pixelGridCtx, currentCellSize);
+        drawGrid(beadGridCtx, currentCellSize);
+        pixelGridCanvas.style.display = 'block';
+        beadGridCanvas.style.display = 'block';
+    } else {
+        pixelGridCanvas.style.display = 'none';
+        beadGridCanvas.style.display = 'none';
     }
 }
 
@@ -278,11 +334,12 @@ function generateBeadImage(pixelatedData, targetWidth, targetHeight) {
     displayBeadColorTable(colorArray);
 }
 
-function drawGrid(ctx, pixelSizeX, pixelSizeY) {
+function drawGrid(ctx, cellSize) {
     const gridStep = 5;
     const canvasWidth = ctx.canvas.width;
     const canvasHeight = ctx.canvas.height;
 
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
     ctx.lineWidth = 1;
     ctx.font = '10px Arial';
@@ -292,30 +349,52 @@ function drawGrid(ctx, pixelSizeX, pixelSizeY) {
 
     // 1px 线条画在整数坐标上会覆盖两个物理像素导致发虚，偏移 0.5 对齐像素边界
     for (let x = 0; x <= currentTargetWidth; x += gridStep) {
-        const posX = Math.round(x * pixelSizeX) + 0.5;
+        const posX = Math.round(x * cellSize) + 0.5;
         ctx.beginPath();
         ctx.moveTo(posX, 0);
         ctx.lineTo(posX, canvasHeight);
         ctx.stroke();
 
         if (x < currentTargetWidth) {
-            ctx.fillText(x.toString(), posX + (gridStep * pixelSizeX) / 2, 8);
+            ctx.fillText(x.toString(), posX + (gridStep * cellSize) / 2, 8);
         }
     }
 
     ctx.textAlign = 'left';
     for (let y = 0; y <= currentTargetHeight; y += gridStep) {
-        const posY = Math.round(y * pixelSizeY) + 0.5;
+        const posY = Math.round(y * cellSize) + 0.5;
         ctx.beginPath();
         ctx.moveTo(0, posY);
         ctx.lineTo(canvasWidth, posY);
         ctx.stroke();
 
         if (y < currentTargetHeight) {
-            ctx.fillText(y.toString(), 2, posY + (gridStep * pixelSizeY) / 2);
+            ctx.fillText(y.toString(), 2, posY + (gridStep * cellSize) / 2);
         }
     }
 }
+
+function exportCanvasImage(canvas, baseName) {
+    if (!currentPixelData) return;
+
+    // 整数倍最近邻放大导出，保证导出图同样是完美像素
+    const scale = Math.max(1, Math.floor(1000 / canvas.width));
+    const outCanvas = document.createElement('canvas');
+    outCanvas.width = canvas.width * scale;
+    outCanvas.height = canvas.height * scale;
+
+    const outCtx = outCanvas.getContext('2d');
+    outCtx.imageSmoothingEnabled = false;
+    outCtx.drawImage(canvas, 0, 0, outCanvas.width, outCanvas.height);
+
+    const link = document.createElement('a');
+    link.href = outCanvas.toDataURL('image/png');
+    link.download = `${baseName}_${canvas.width}x${canvas.height}.png`;
+    link.click();
+}
+
+exportPixelBtn.addEventListener('click', () => exportCanvasImage(pixelatedCanvas, 'pixelated'));
+exportBeadBtn.addEventListener('click', () => exportCanvasImage(beadCanvas, 'bead'));
 
 function calculateColorStats(pixelData, width, height) {
     const colorMap = new Map();

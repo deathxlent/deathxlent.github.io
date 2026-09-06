@@ -42,11 +42,20 @@
                 </div>
                 <div class="preview-box">
                     <h3 class="preview-title">像素化后 <span id="pixelSizeInfo" class="size-info"></span></h3>
-                    <canvas id="pixelatedCanvas"></canvas>
+                    <div class="canvas-wrap">
+                        <canvas id="pixelatedCanvas"></canvas>
+                        <canvas id="pixelGridCanvas" class="grid-overlay"></canvas>
+                    </div>
+                    <button id="exportPixelBtn" class="export-btn">导出像素图</button>
                 </div>
                 <div class="preview-box">
                     <h3 class="preview-title">拼豆图 <span id="beadSizeInfo" class="size-info"></span></h3>
-                    <canvas id="beadCanvas"></canvas>
+                    <div class="canvas-wrap">
+                        <canvas id="beadCanvas"></canvas>
+                        <canvas id="beadViewCanvas"></canvas>
+                        <canvas id="beadGridCanvas" class="grid-overlay"></canvas>
+                    </div>
+                    <button id="exportBeadBtn" class="export-btn">导出拼豆图</button>
                 </div>
             </div>
         </div>
