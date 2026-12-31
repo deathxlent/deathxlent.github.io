@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>SPACE RACE (1973) — Atari / Ted Dabney</title>
+<style>
+  *{ box-sizing:border-box; }
+  html,body{
+    margin:0; padding:0; height:100%;
+    background:#000; color:#cfcfcf;
+    font-family:"Courier New", ui-monospace, monospace;
+    overflow:hidden; -webkit-user-select:none; user-select:none;
+  }
+  #wrap{ position:fixed; inset:0; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; gap:14px; }
+  #screen{ padding:8px; background:#000; border:2px solid #2a2a2a; border-radius:3px; }
+  canvas{ display:block; background:#000; image-rendering:pixelated; image-rendering:crisp-edges; }
+  #bar{ display:flex; gap:10px; align-items:center; }
+  button{ font-family:inherit; font-size:13px; letter-spacing:1px; background:#000; color:#e6e6e6;
+    border:2px solid #555; border-radius:2px; padding:6px 12px; cursor:pointer; }
+  button:hover{ border-color:#fff; color:#fff; }
+  #legend{ font-size:12px; line-height:1.7; color:#9a9a9a; text-align:center; max-width:680px; }
+  #legend b{ color:#e6e6e6; }
+  .k{ display:inline-block; padding:0 5px; margin:0 1px; border:1px solid #4a4a4a; border-radius:2px;
+    background:#0a0a0a; color:#ddd; font-size:11px; }
+  .tag{ color:#7a7a7a; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="screen"><canvas id="game"></canvas></div>
+  <div id="bar">
+    <button id="b1">1 PLAYER</button>
+    <button id="b2">2 PLAYERS</button>
+    <button id="bq">RESTART</button>
+  </div>
+  <div id="legend">
+    <b>SPACE RACE</b> <span class="tag">·</span> ATARI 1973 <span class="tag">·</span> BY TED DABNEY / NOLAN BUSHNELL / ALLAN ALCORN<br>
+    左船 = P1 <span class="k">W</span>上 <span class="k">S</span>下 <span class="tag">|</span>
+    右船 = P2 <span class="k">↑</span>上 <span class="k">↓</span>下 <span class="tag">（原版摇杆只有上/下）</span><br>
+    <span class="tag">横向流动的短线是星星陨石区，撞上则毁、在底部重生；顶部燃料条是剩余时间，
+    燃料耗尽时谁到达顶部次数多谁赢 —— 飞船造型与计分 7 段数码管均依原版电路实现还原。</span>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ==================================================================
+  //  SPACE RACE — ATARI 1973，依据官方 FPGA 移植(Arcade-SpaceRace_MiSTer)
+  //  逐点还原原机台电路实现：
+  //   · 16x16 火箭戳点造型(二极管矩阵 ROM)
+  //   · 星星=横向短线，仅上下控制，撞毁1.7s后底部重生
+  //   · 底部计分区 = 7 段数码管(SN7448)
+  //   · 顶部燃料条 = 剩余时间(机台可调 45.5s~195s)
+  //   · 无重力，无中央分隔线
+  // ==================================================================
+
+  const BW = 224, BH = 256;                 // 横向/竖向低分辨率(竖向0..255)
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha:false });
+  canvas.width = BW; canvas.height = BH;
+  ctx.imageSmoothingEnabled = false;
+
+  function fit(){
+    let s = Math.floor((window.innerHeight - 170) / BH);
+    const sw = Math.floor((window.innerWidth - 30) / BW);
+    if (sw < s) s = sw;
+    s = Math.max(1, Math.min(s, 3));
+    canvas.style.width = (BW*s)+'px'; canvas.style.height = (BH*s)+'px';
+  }
+  window.addEventListener('resize', fit);
+
+  const WHITE = '#ffffff', BLACK = '#000000';
+
+  // ---- 区域 ----
+  const SCORE_TOP = 224;                    // 底部计分区起点(原版垂直计数224处进入计分区)
+  const LANE0 = 84, LANE1 = 140;            // 两船固定 x(原版水平计数约37.5% / 62.5%)
+  const RSTART = 206;                       // 出生(约垂直计数250附近)
+  const RPLAY_MAX = 216;                    // 不能越过底部计分区
+  const RTOP = 10;                          // 火箭鼻到达此时得分
+  const ROUND_TIME = 60;                    // 默认燃料时间(秒)
+
+  // ---- 输入 ----
+  const keys = Object.create(null);
+  const PREVENT = new Set(['arrowup','arrowdown','arrowleft','arrowright',' ','enter']);
+  window.addEventListener('keydown', e=>{
+    const k=(e.key||'').toLowerCase(); keys[k]=true;
+    if(PREVENT.has(k)) e.preventDefault();
+    menuKey(k);
+  });
+  window.addEventListener('keyup', e=>{ keys[(e.key||'').toLowerCase()]=false; });
+  window.addEventListener('blur', ()=>{ for(const k in keys) keys[k]=false; });
+  document.getElementById('b1').onclick=()=>start(1);
+  document.getElementById('b2').onclick=()=>start(2);
+  document.getElementById('bq').onclick=()=>start(state.oneP?1:2);
+
+  // ---- 音效 ----
+  let AC=null;
+  function beep(f,d,t,v){ try{ if(!AC)AC=new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(),g=AC.createGain(); o.type=t||'square'; o.frequency.value=f;
+    g.gain.value=v==null?0.04:v; o.connect(g); g.connect(AC.destination);
+    const s=AC.currentTime; o.start(s); g.gain.exponentialRampToValueAtTime(0.0001,s+d); o.stop(s+d);
+  }catch(_){} }
+
+  // ==================================================================
+  //  16x16 火箭戳点造型(自二极管矩阵ROM提取，向右镜应对称)
+  // ==================================================================
+  const ROCKET = [
+    '.......##.......',
+    '......#..#......',
+    '.....#....#.....',
+    '....#......#....',
+    '...###....###...',
+    '.....#....#.....',
+    '.....#....#.....',
+    '.....#....#.....',
+    '.....#....#.....',
+    '....#......#....',
+    '...#........#...',
+    '..#..........#..',
+    '.#............#.',
+    '################',
+    '...#.#....#.#...',
+    '...###....###...'
+  ];
+  const RS = 16;                            // 16x16
+
+  // ==================================================================
+  //  3x5 像素字体(用于标语/胜负)
+  // ==================================================================
+  const F={
+    'S':['###','#..','###','..#','###'],'P':['###','#.#','###','#..','#..'],
+    'A':['###','#.#','###','#.#','#.#'],'C':['###','#..','#..','#..','###'],
+    'E':['###','#..','###','#..','###'],'R':['###','#.#','###','#.#','#.#'],
+    'T':['###','.#.','.#.','.#.','.#.'],'I':['###','.#.','.#.','.#.','###'],
+    'W':['#.#','#.#','#.#','#.#','###'],'N':['#.#','###','###','#.#','#.#'],
+    'D':['##.','#.#','#.#','#.#','##.'],'G':['###','#..','#.#','#.#','###'],
+    'M':['#.#','###','###','#.#','#.#'],'V':['#.#','#.#','#.#','#.#','.#.'],
+    'O':['###','#.#','#.#','#.#','###'],'-':['...','...','###','...','...'],
+    '0':['###','#.#','#.#','#.#','###'],'1':['.#.','##.','.#.','.#.','###'],
+    '2':['###','..#','###','#..','###'],'3':['###','..#','###','..#','###'],
+    '4':['#.#','#.#','###','..#','..#'],'5':['###','#..','###','..#','###'],
+    '6':['###','#..','###','#.#','###'],'7':['###','..#','..#','..#','..#'],
+    '8':['###','#.#','###','#.#','###'],'9':['###','#.#','###','..#','###'],
+    ' ':['...','...','...','...','...']};
+  function text(s,x,y,w){ s=s.toUpperCase();
+    for(let i=0;i<s.length;i++){const g=F[s[i]]; if(!g)continue;
+      for(let j=0;j<5;j++)for(let k=0;k<3;k++) if(g[j][k]==='#') px(x+i*(w+1)+k,y+j); } }
+
+  // ==================================================================
+  //  7 段数码管(SN7448 风格)绘制
+  // ==================================================================
+  const SEG7 = {
+    '0':'abcdef','1':'bc','2':'abged','3':'abgcd','4':'fgbc',
+    '5':'afgcd','6':'afgedc','7':'abc','8':'abcdefg','9':'abcdfg' };
+  function drawSeg7(d,x,y,topY){  // d=digit, x/y 左上, topY=计分区顶部
+    const w=8,h=14;
+    const sx=x+1, ex=x+w-1, my=y+(h>>1);   // 竖直两端
+    const segs={
+      a:()=>{ for(let i=sx;i<=ex;i++)px(i,y); },
+      d:()=>{ for(let i=sx;i<=ex;i++)px(i,y+h); },
+      g:()=>{ for(let i=sx;i<=ex;i++)px(i,my); },
+      f:()=>{ for(let j=y+1;j<my;j++)px(x,j); },
+      b:()=>{ for(let j=y+1;j<my;j++)px(x+w,j); },
+      e:()=>{ for(let j=my+1;j<y+h;j++)px(x,j); },
+      c:()=>{ for(let j=my+1;j<y+h;j++)px(x+w,j); } };
+    (SEG7[d]||'abcdef').split('').forEach(k=>segs[k]());
+  }
+  function drawScore(v,x){ // v 分数, x 左缘, 右对齐
+    const str=String(v), w=str.length*(9)+6, x0=x-w;
+    for(let i=0;i<str.length;i++)
+      drawSeg7(str[i], x0+i*9, SCORE_TOP+9);
+  }
+
+  // ---- 星星（横向短线，左/右流动）----
+  let stars=[];
+  function initStars(){
+    stars=[];
+    for(let i=0;i<30;i++) stars.push(makeStar(true));
+  }
+  function makeStar(any){ // any: 随机x铺满
+    return {
+      x: any? (Math.random()*(BW+40)-20) : 0,
+      y: 6 + Math.random()*(SCORE_TOP-16),
+      len: 4 + ((Math.random()*8)|0),
+      dir: Math.random()<0.5?1:-1,
+      speed: 2.0 + Math.random()*4.0
+    };
+  }
+  function wrapStar(s){
+    if(s.dir>0 && s.x-s.len>BW) { Object.assign(s,makeStar(false)); }
+    else if(s.dir<0 && s.x<-10) { const m=makeStar(false); m.x=BW+20; Object.assign(s,m); }
+  }
+
+  // ---- 飞船 ----
+  function makeShip(id){ return { id, x:id===0?LANE0:LANE1, y:RSTART, score:0, crash:0, blink:0 }; }
+  let ships=[];
+  const state = { mode:'attract', oneP:false, t:0, fuel:ROUND_TIME, winner:0 };
+
+  function start(mode){
+    state.oneP=(mode===1);
+    ships=[ makeShip(0), makeShip(1) ];
+    initStars();
+    state.mode='play'; state.winner=0; state.t=0; state.fuel=ROUND_TIME;
+    beep(500,0.08);
+  }
+  function menuKey(k){
+    if(state.mode==='attract'){ if(k==='1')start(1); else if(k==='2')start(2); }
+    else if(state.mode==='over'){ if(k==='enter'||k===' '||k==='escape') state.mode='attract'; }
+    else if(k==='escape') state.mode='attract';
+  }
+
+  function readUp(s){
+    if(s.id===0) return (keys['w']?1:0)-(keys['s']?1:0);
+    return (keys['arrowup']?1:0)-(keys['arrowdown']?1:0);
+  }
+  function cpuUp(s){
+    const look=60;
+    for(const a of stars){
+      if(a.y>s.y-9 && a.y<s.y+9){
+        // 仅当短线正在逼近本船水平位置
+        if(a.dir>0 && a.x>s.x-8 && a.x<s.x+look) return 0;
+        if(a.dir<0 && a.x<s.x+8 && a.x>s.x-look) return 0;
+      }
+    }
+    return 1;
+  }
+  const SPEED = 40;                          // 上/下恒定速度(无重力)
+
+  function overlap(s, a){
+    // 火箭 16x16 盒之间的近似碰撞
+    const r2=6;
+    return a.y>s.y-r2 && a.y<s.y+r2 && a.x+a.len>s.x-r2 && a.x<s.x+r2;
+  }
+
+  function update(dt){
+    state.t+=dt;
+    // 星星流动(原地待机也流动)
+    for(const s of stars){ s.x += s.dir*s.speed*dt; wrapStar(s); }
+
+    if(state.mode==='play'){
+      state.fuel -= dt;
+      // 飞船
+      for(const s of ships){
+        if(s.crash>0){ s.crash-=dt; continue; }
+        const dir=(s.id===1&&state.oneP)?cpuUp(s):readUp(s);
+        s.y += dir*(-SPEED)*dt;              // dir>0 → 上移
+        if(s.y <= RTOP){ scoreDot(s); continue; }
+        if(s.y > RPLAY_MAX) s.y = RPLAY_MAX;
+        if(s.blink>0) s.blink-=dt;
+        for(const a of stars){ if(overlap(s,a)){ s.crash=1.7; s.y=RSTART; beep(120,0.2,'sawtooth',0.06); break; } }
+      }
+      if(state.fuel<=0){
+        state.fuel=0; state.mode='over';
+        state.winner = ships[0].score>ships[1].score?1 : (ships[1].score>ships[0].score?2 : 0);
+        beep(660,0.1);
+      }
+    }
+  }
+  function scoreDot(s){
+    s.score++; s.y=RSTART; s.blink=0.8;
+    beep(660,0.08); setTimeout(()=>beep(880,0.08),80);
+  }
+
+  // ==================================================================
+  //  渲染
+  // ==================================================================
+  function px(x,y,c){ ctx.fillStyle = c || WHITE; ctx.fillRect(x|0,y|0,1,1); }
+  function lineX(x,y,w,c){ for(let i=0;i<w;i++)px(x+i,y,c); }
+
+  function drawRocket(s){
+    if(s.crash>0) return;
+    if(s.blink>0 && ((state.t*12)|0)%2===0) return;
+    const ox=Math.round(s.x-(RS>>1)), oy=Math.round(s.y-(RS>>1));
+    for(let j=0;j<RS;j++)for(let i=0;i<RS;i++) if(ROCKET[j][i]==='#') px(ox+i,oy+j);
+    // 推进火焰
+    const dir=(s.id===1&&state.oneP)?cpuUp(s):readUp(s);
+    if(dir>0){ px(s.x|0,(s.y+(RS>>1)+1)|0); px(s.x|0,(s.y+(RS>>1)+2)|0); }
+  }
+  function drawStar(a){
+    for(let i=0;i<a.len;i++) px(a.x+i, a.y);
+  }
+  function drawFuel(){
+    const frac=Math.max(0, state.fuel/ROUND_TIME);
+    // 燃料条：顶部水平条，长度随剩余时间缩短
+    const top=5, w=Math.round((BW-16)*frac);
+    for(let i=0;i<w;i++) px(8+i, top);
+    // 边框
+    for(let x=6;x<=BW-6;x++){ px(x,top-1); px(x,top+1); }
+    for(let y=top-1;y<=top+1;y++){ px(6,y); px(BW-6,y); }
+  }
+
+  function render(){
+    ctx.fillStyle=BLACK; ctx.fillRect(0,0,BW,BH);
+    for(const s of stars) drawStar(s);
+
+    if(state.mode==='attract'){
+      drawRocket({id:0,x:LANE0,y:RSTART+ (state.t*8%6),crash:0,blink:0});
+      drawRocket({id:1,x:LANE1,y:RSTART+((state.t*8+3)%6),crash:0,blink:0});
+      drawFuel();
+      drawScore(0,52); drawScore(0,BW-16);
+      text('SPACE RACE', 70, 40, 6);
+      text('ATARI 1973', 66, 54, 6);
+      text('1P 2P', 90, 120, 6);
+      text('COIN', 92, 136, 6);
+      return;
+    }
+
+    for(const s of ships) drawRocket(s);
+    drawFuel();
+    drawScore(ships[0].score, 52);
+    drawScore(ships[1].score, BW-16);
+
+    if(state.mode==='over'){
+      let msg=(state.winner===1)?'P1 WINS':(state.winner===2?'P2 WINS':'DRAW');
+      text(msg, (BW-(msg.length*7))/2|0, 108, 6);
+    }
+  }
+
+  let last=performance.now();
+  function loop(now){ let dt=(now-last)/1000; last=now; if(dt>0.05)dt=0.05;
+    update(dt); render(); requestAnimationFrame(loop); }
+
+  initStars(); ships=[makeShip(0),makeShip(1)]; fit();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
